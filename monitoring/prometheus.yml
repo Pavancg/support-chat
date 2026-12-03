@@ -1,0 +1,10 @@
+# Prometheus pulls ("scrapes") the metrics from chat-service, which runs on your Mac, outside Docker.
+# host.docker.internal is how a container reaches the Mac itself.
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: chat-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8181"]

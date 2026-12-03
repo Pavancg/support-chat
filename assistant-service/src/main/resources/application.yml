@@ -1,0 +1,73 @@
+server:
+  port: 8200
+  error:
+    include-message: always     # show the reason in error responses (this is a local mock)
+
+spring:
+  application:
+    name: assistant-service
+  # assistant-service has its own database (assistant): the two services share no tables.
+  datasource:
+    url: jdbc:postgresql://localhost:15432/assistant
+    username: support
+    password: support
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+  data:
+    redis:
+      host: localhost
+      port: 16379
+      timeout: 500ms                      # a slow cache must not slow the customer: give up and ask the model
+      connect-timeout: 500ms
+  ai:
+    openai:
+      # The key comes from the environment, never from this file. Without it the app still starts,
+      # but calls to the model fail.
+      api-key: ${OPENAI_API_KEY:missing-key}
+      chat:
+        options:
+          model: gpt-4o-mini
+      embedding:
+        options:
+          model: text-embedding-3-small   # turns text into vectors for the knowledge search
+    retry:
+      max-attempts: 3                     # the default is 10 slow retries; fail faster while learning
+    vectorstore:
+      type: qdrant                        # qdrant = the Qdrant database below; simple = in memory (no database)
+      qdrant:
+        host: localhost
+        port: 16334                        # Qdrant's gRPC port on this machine
+        collection-name: store-help
+        initialize-schema: true           # create the collection on first start
+
+assistant:
+  experience-id: store-support-chat          # the experience this AI service handles
+  bot:
+    history-turns: 3                      # how many earlier turns are sent to the model as its memory
+    timeout: 20s                          # longest wait for the model before the fallback answers instead
+  rag:
+    enabled: true                         # load the knowledge documents and search them for every question
+    top-k: 3                              # how many passages to give the model at most
+    similarity-threshold: 0.30            # ignore passages less similar than this (0 to 1)
+  answer-cache:
+    enabled: true                         # answer repeated standalone questions from Redis instead of the model
+    ttl: 24h                              # how long a cached answer lives
+    version: v1                           # change to throw away every cached answer at once
+  handover:
+    max-attempts: 3                       # calls to chat-service per handover before giving up for now
+    backoff: 300ms                        # wait before the 2nd attempt; doubles for each further attempt
+    retry-every-ms: 30000                 # how often the background job retries handovers stuck in HANDOVER_PENDING
+    stuck-after: 30s                      # only retry handovers pending at least this long (a running one is left alone)
+  history:
+    page-size: 20                         # how many recent turns the app shows when it opens a conversation
+
+chat-service:
+  base-url: http://localhost:8181
+  connect-timeout: 2s                     # give up connecting to chat-service after this
+  read-timeout: 5s                        # give up waiting for chat-service's answer after this (then retry)
+  # Must be the same secret chat-service validates tokens with, so chat-service trusts this service's SERVICE token.
+  service-jwt-secret: ${CHAT_JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}

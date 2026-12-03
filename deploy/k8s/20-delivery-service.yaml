@@ -1,0 +1,36 @@
+# delivery-service: pushes saved chat events to browsers over WebSocket.
+apiVersion: v1
+kind: Service
+metadata: {name: delivery-service, namespace: supportchat}
+spec:
+  selector: {app: delivery-service}
+  ports:
+    - {name: http, port: 8190, targetPort: 8190}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: delivery-service, namespace: supportchat}
+spec:
+  replicas: 1                 # one pod: WebSocket subscriptions live in this pod's memory
+  selector: {matchLabels: {app: delivery-service}}
+  template:
+    metadata: {labels: {app: delivery-service}}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: delivery-service
+          image: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/supportchat/delivery-service:v1
+          ports: [{containerPort: 8190}]
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          startupProbe:
+            httpGet: {path: /v1/ping, port: 8190}
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /v1/ping, port: 8190}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /v1/ping, port: 8190}
+            periodSeconds: 20

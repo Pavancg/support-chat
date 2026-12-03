@@ -1,0 +1,47 @@
+# EKS cluster for SupportChat. Create:  eksctl create cluster -f deploy/eks/cluster.yaml
+# Delete (after removing the Ingresses, see the runbook):  eksctl delete cluster -f deploy/eks/cluster.yaml
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: supportchat
+  region: ap-south-1
+  version: "1.37"               # newest version in standard support (older ones cost 6x more per hour)
+  tags:
+    project: supportchat        # every AWS resource gets this tag: easy to find and to check nothing is left
+
+availabilityZones: ["ap-south-1a", "ap-south-1b"]   # two AZs: the ALB needs at least two
+
+vpc:
+  cidr: 10.20.0.0/16
+  nat:
+    gateway: Disable            # no NAT gateway (a constant hourly cost); nodes sit in public subnets instead
+
+iam:
+  withOIDC: true                # lets Kubernetes service accounts assume IAM roles (IRSA): no access keys in pods
+  serviceAccounts:
+    - metadata:
+        name: aws-load-balancer-controller
+        namespace: kube-system
+      wellKnownPolicies:
+        awsLoadBalancerController: true   # exactly the permissions the controller needs to manage ALBs
+
+addons:
+  - name: vpc-cni               # gives every pod a real VPC IP address (so the ALB can target pods directly)
+  - name: coredns               # cluster DNS: lets pods find each other by Service name
+  - name: kube-proxy            # routes Service traffic to pods on each node
+  - name: aws-ebs-csi-driver    # creates EBS disks for PersistentVolumeClaims (PostgreSQL's data)
+    wellKnownPolicies:
+      ebsCSIController: true
+
+managedNodeGroups:
+  - name: ng-arm
+    instanceType: t4g.medium    # Graviton (ARM): matches the arm64 images built on the Mac
+    amiFamily: AmazonLinux2023
+    desiredCapacity: 2
+    minSize: 2
+    maxSize: 2
+    volumeSize: 20              # GB of disk per node, for images and logs
+    privateNetworking: false    # public subnets: nodes reach ECR and OpenAI through the internet gateway, no NAT
+    labels:
+      role: worker

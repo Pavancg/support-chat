@@ -1,0 +1,88 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: supportchat-postgres
+    environment:
+      POSTGRES_DB: chat
+      POSTGRES_USER: support
+      POSTGRES_PASSWORD: support
+    ports:
+      - "15432:5432"          # host port 15432, so other local databases can run too
+    volumes:
+      - supportchat-pgdata:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro   # creates the assistant database
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U support -d chat"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Vector database for the AI service's knowledge documents (RAG).
+  # 6333 = REST API and dashboard (http://localhost:16333/dashboard on this machine), 6334 = gRPC (16334 on this machine), used by Spring AI.
+  qdrant:
+    image: qdrant/qdrant:v1.13.6   # pinned: must stay within one minor version of the Java client
+    container_name: supportchat-qdrant
+    ports:
+      - "16333:6333"          # REST API and dashboard: http://localhost:16333/dashboard
+      - "16334:6334"          # gRPC, used by Spring AI
+    volumes:
+      - supportchat-qdrant:/qdrant/storage
+
+  # Event stream for other systems (analytics, notifications). Single node, no ZooKeeper (KRaft mode).
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: supportchat-kafka
+    ports:
+      - "19092:19092"
+    # Single-node KRaft setup on port 19092, so another local Kafka can run too.
+    # ADVERTISED_LISTENERS must say 19092: clients connect to whatever address the broker advertises.
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:19092,CONTROLLER://:9095
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:19092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9095
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+  # Shared cache for assistant-service's answers to frequent questions (all instances see the same cache).
+  redis:
+    image: redis:7.4-alpine
+    container_name: supportchat-redis
+    ports:
+      - "16379:6379"
+
+  # Collects the metrics from chat-service every 5 seconds and keeps them over time. UI: http://localhost:19090
+  prometheus:
+    image: prom/prometheus:v2.53.2
+    container_name: supportchat-prometheus
+    ports:
+      - "19090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  # Dashboards on top of Prometheus. UI: http://localhost:13000 (no login needed: local use only)
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: supportchat-grafana
+    ports:
+      - "13000:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
+
+volumes:
+  supportchat-pgdata:
+  supportchat-qdrant:
+

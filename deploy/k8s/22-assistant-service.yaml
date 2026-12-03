@@ -1,0 +1,55 @@
+# assistant-service: AI answers (OpenAI + Qdrant), answer cache (Redis), handover to chat-service.
+apiVersion: v1
+kind: Service
+metadata: {name: assistant-service, namespace: supportchat}
+spec:
+  selector: {app: assistant-service}
+  ports:
+    - {name: http, port: 8200, targetPort: 8200}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: assistant-service, namespace: supportchat}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: assistant-service}}
+  template:
+    metadata: {labels: {app: assistant-service}}
+    spec:
+      enableServiceLinks: false
+      initContainers:
+        - name: wait-for-postgres
+          image: busybox:1.36
+          command: ["sh", "-c", "until nc -z postgres 5432; do echo waiting for postgres; sleep 2; done"]
+      containers:
+        - name: assistant-service
+          image: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/supportchat/assistant-service:v1
+          ports: [{containerPort: 8200}]
+          env:
+            - {name: SPRING_DATASOURCE_URL, value: "jdbc:postgresql://postgres:5432/assistant"}
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom: {secretKeyRef: {name: supportchat-secrets, key: DB_USERNAME}}
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom: {secretKeyRef: {name: supportchat-secrets, key: DB_PASSWORD}}
+            - {name: SPRING_AI_VECTORSTORE_QDRANT_HOST, value: qdrant}
+            - {name: SPRING_AI_VECTORSTORE_QDRANT_PORT, value: "6334"}
+            - {name: SPRING_DATA_REDIS_HOST, value: redis}
+            - {name: SPRING_DATA_REDIS_PORT, value: "6379"}
+            - {name: CHATSERVICE_BASEURL, value: "http://chat-service:8181"}
+            - name: CHAT_JWT_SECRET
+              valueFrom: {secretKeyRef: {name: supportchat-secrets, key: CHAT_JWT_SECRET}}
+            - name: OPENAI_API_KEY
+              valueFrom: {secretKeyRef: {name: supportchat-secrets, key: OPENAI_API_KEY}}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 768Mi}
+          startupProbe:                # longer: loads and embeds the help articles at startup
+            httpGet: {path: /v1/ping, port: 8200}
+            periodSeconds: 5
+            failureThreshold: 40
+          readinessProbe:
+            httpGet: {path: /v1/ping, port: 8200}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /v1/ping, port: 8200}
+            periodSeconds: 20

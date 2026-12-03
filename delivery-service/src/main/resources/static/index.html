@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>delivery-service viewer</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    #log { border: 1px solid #ccc; padding: .75rem; height: 360px; overflow-y: auto; font-family: monospace; font-size: .85rem; white-space: pre-wrap; }
+    .sys { color: #777; } .msg { color: #000; } .typing { color: #999; font-style: italic; }
+    input { width: 6rem; }
+  </style>
+</head>
+<body>
+  <h2>delivery-service viewer</h2>
+  <p>
+    Channel <input id="channel" type="number" value="1">
+    <button id="connect">Connect</button>
+    <span id="status">disconnected</span>
+  </p>
+  <div id="log"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/stomp.js/2.3.3/stomp.min.js"></script>
+  <script>
+    const log = document.getElementById('log');
+    const status = document.getElementById('status');
+    let client = null;
+
+    function line(cls, text) {
+      const div = document.createElement('div');
+      div.className = cls;
+      div.textContent = new Date().toLocaleTimeString() + '  ' + text;
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    document.getElementById('connect').onclick = () => {
+      if (client) client.disconnect();
+      const channelId = document.getElementById('channel').value;
+      const socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+      client = Stomp.over(socket);
+      client.debug = null;
+      client.connect({}, () => {
+        status.textContent = 'subscribed to channel.' + channelId;
+        line('sys', 'connected');
+        client.subscribe('/topic/channel.' + channelId, frame => {
+          const e = JSON.parse(frame.body);
+          if (e.type === 'TYPING') line('typing', e.senderId + ' is typing…');
+          else if (e.type === 'MESSAGE') line('msg', '#' + e.sequence + ' ' + e.senderId + ': ' + (e.payload && e.payload.text));
+          else line('sys', '#' + e.sequence + ' ' + e.type + ' ' + e.senderId);
+        });
+      }, err => { status.textContent = 'error'; line('sys', 'error: ' + err); });
+    };
+  </script>
+</body>
+</html>

@@ -1,0 +1,103 @@
+# PostgreSQL for both services (databases "chat" and "assistant"), with its data on an encrypted EBS disk.
+
+# How to create disks: gp3 EBS volumes, encrypted, created in the same AZ as the node the pod lands on.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+provisioner: ebs.csi.aws.com            # the EBS CSI driver add-on creates the actual EBS volume
+parameters:
+  type: gp3
+  encrypted: "true"
+volumeBindingMode: WaitForFirstConsumer # wait until the pod is scheduled, then create the disk in that node's AZ
+reclaimPolicy: Delete                   # deleting the claim deletes the disk (fine for a demo; production: Retain)
+allowVolumeExpansion: true
+---
+# Runs once, on the first start with an empty disk: creates the second database.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  namespace: supportchat
+data:
+  init.sql: |
+    CREATE DATABASE assistant OWNER support;
+---
+# Stable name "postgres" that the services connect to.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: supportchat
+spec:
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+# StatefulSet (not Deployment): stable identity (postgres-0) and its own disk that follows it.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: supportchat
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      enableServiceLinks: false          # don't inject old-style *_PORT variables for every Service
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: chat
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: {name: supportchat-secrets, key: DB_USERNAME}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: supportchat-secrets, key: DB_PASSWORD}
+            - name: PGDATA                 # a sub-folder: a new EBS disk has a "lost+found" folder at its root
+              value: /var/lib/postgresql/data/pgdata
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}   # what the scheduler reserves on a node
+            limits: {memory: 512Mi}                # killed and restarted if it uses more
+          readinessProbe:                          # only receive traffic once it accepts connections
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d chat"]
+            periodSeconds: 5
+          livenessProbe:                           # restart it if it stops responding
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d chat"]
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: init
+          configMap:
+            name: postgres-init
+  volumeClaimTemplates:                  # one PersistentVolumeClaim per replica: postgres-0 gets "data-postgres-0"
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]    # an EBS disk attaches to one node at a time
+        storageClassName: gp3
+        resources:
+          requests:
+            storage: 5Gi

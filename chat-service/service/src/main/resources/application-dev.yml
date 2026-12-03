@@ -1,0 +1,10 @@
+
+logging:
+  level:
+    com.example.supportchat.chat: DEBUG
+    org.springframework.security: INFO
+spring:
+  jpa:
+    show-sql: true
+
+

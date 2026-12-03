@@ -1,0 +1,75 @@
+server:
+  port: 8181
+
+spring:
+  application:
+    name: chat-service
+  datasource:
+    url: jdbc:postgresql://localhost:15432/chat
+    username: support
+    password: support
+    hikari:
+      maximum-pool-size: 10
+  kafka:
+    bootstrap-servers: localhost:19092
+    producer:
+      acks: all                     # Kafka confirms only when the event is safely stored
+      properties:
+        enable.idempotence: true    # the producer's own retries never create duplicates in Kafka
+        linger.ms: 5                # wait up to 5 ms to send events together
+        max.block.ms: 2000          # if Kafka is unreachable, fail fast: the outbox retries later
+        request.timeout.ms: 3000
+        delivery.timeout.ms: 5000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
+chat:
+  security:
+    jwt:
+      secret: ${CHAT_JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}
+  delivery:
+    base-url: http://localhost:8190
+    connect-timeout: 1s
+    read-timeout: 2s
+  outbox:
+    enabled: true
+    topic: supportchat.chat-events     # every saved chat event goes here, keyed by channelId
+    partitions: 3
+    batch-size: 100               # rows sent per round
+    poll-ms: 500                  # how often the publisher looks for unpublished rows
+    keep-published: 3d            # published rows are deleted after this
+  backpressure:
+    enabled: true
+    max-concurrent-sends: 20      # sends processed at once (about 2x the database pool of 10)
+    max-wait: 50ms                # a send waits at most this long for a free slot, then gets 503 + Retry-After
+  bots:
+    experiences:          # experienceId -> bot name; experiences not listed here never get a bot
+      faq-chat: echo      # the store support chat has no bot here: its assistant is the assistant-service
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: chat-service       # added to every metric, so dashboards can filter by service
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true      # record request times in buckets, so p50/p95/p99 can be calculated
+logging:
+  pattern:
+    level: "%5p [conv=%X{conversationId:-} ch=%X{channelId:-} evt=%X{eventId:-}]"
+  level:
+    com.example.supportchat.chat: INFO
+
+
+
